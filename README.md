@@ -18,7 +18,19 @@ A fast, open source code editor written in Rust. It has the layout and shortcuts
 - **Highlighting** for about 200 languages and file formats
 - **Minimap**, indent guides, bracket matching, dark and light themes
 
-## Install
+## Download
+
+**macOS 11 or newer, Intel and Apple silicon:** [Corten-macOS.dmg](https://github.com/morouhi/corten/releases/latest/download/Corten-macOS.dmg)
+
+1. Open the file and drag Corten into Applications.
+2. Open Corten. The first time, macOS says it cannot verify the developer, because Corten is not registered with Apple's paid developer program. Close the message.
+3. If you trust this download, go to System Settings > Privacy & Security, scroll down and choose **Open Anyway**. macOS asks only once.
+
+If you would rather not do that, build Corten yourself as described below.
+
+A Windows download is planned. Until then, build it from source.
+
+## Build from source
 
 You need [Rust](https://rustup.rs) 1.95 or newer (`rustup update stable`).
 
@@ -90,6 +102,10 @@ Press ⌘, to open `settings.json`. Changes apply when you save it.
 | `commands.rs`, `theme.rs`, `lang.rs`, `settings.rs` | shortcuts, colours, file types, settings |
 
 It stands on [egui](https://github.com/emilk/egui), [ropey](https://github.com/cessen/ropey), [syntect](https://github.com/trishume/syntect), [two-face](https://github.com/CosmicHorrorDev/two-face), [vt100](https://github.com/doy/vt100-rust) and [portable-pty](https://github.com/wezterm/wezterm).
+
+## Making a macOS release
+
+On a Mac, run `./packaging/macos.sh`. It creates `dist/Corten-macOS.dmg`, which you attach to a new release on GitHub.
 
 ## Contributing
 

@@ -37,6 +37,9 @@ fn main() -> eframe::Result {
         .with_inner_size([1280.0, 820.0])
         .with_min_inner_size([560.0, 360.0])
         .with_drag_and_drop(true);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
+        viewport = viewport.with_icon(icon);
+    }
     if cfg!(target_os = "macos") {
         // The window buttons sit inside our own title bar.
         viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
