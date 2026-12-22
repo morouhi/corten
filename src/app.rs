@@ -1,5 +1,6 @@
 //! The window: state, commands and layout.
 
+use crate::assistant::{self, Assistants};
 use crate::commands::{self, Cmd};
 use crate::editor::{self, Doc};
 use crate::git;
@@ -55,6 +56,7 @@ pub struct App {
     pub git: Option<git::Status>,
     pub terminals: Vec<Terminal>,
     pub terminal: usize,
+    pub assistants: Assistants,
     pub palette: Option<Palette>,
     pub find: FindBar,
     pub modal: Option<Modal>,
@@ -101,7 +103,7 @@ impl App {
             folder: None, docs: vec![], active: 0, next_id: 1,
             side: Side::Explorer, side_open: !session.sidebar_hidden, panel_open: false,
             explorer: Explorer::default(), search: SearchPanel::default(), git_panel: GitPanel::default(), git: None,
-            terminals: vec![], terminal: 0,
+            terminals: vec![], terminal: 0, assistants: Assistants::default(),
             palette: None, find: FindBar::default(), modal: None, toasts: vec![],
             files: Arc::default(), recent: session.recent.clone(), closed: vec![],
             tx, rx, git_busy: false, git_again: false,
@@ -186,6 +188,7 @@ impl App {
         self.explorer = Explorer::default();
         self.explorer.expanded.insert(dir.clone());
         self.search.clear();
+        self.assistants.stop();
         self.git = None;
         self.files = Arc::default();
         self.folder = Some(dir);
@@ -497,7 +500,7 @@ impl App {
     pub fn new_terminal(&mut self) {
         let id = self.next_id;
         self.next_id += 1;
-        match Terminal::new(id, self.folder.as_deref(), self.ctx.clone()) {
+        match Terminal::new(id, self.folder.as_deref(), None, &self.theme, self.ctx.clone()) {
             Ok(t) => {
                 self.terminals.push(t);
                 self.terminal = self.terminals.len() - 1;
@@ -555,12 +558,14 @@ impl App {
                 self.files = Arc::default();
                 self.explorer = Explorer::default();
                 self.search.clear();
+                self.assistants.stop();
             }
             Cmd::Save => self.save(self.active, After::Nothing),
             Cmd::SaveAs => self.save_as(self.active, After::Nothing),
             Cmd::SaveAll => for i in 0..self.docs.len() { if self.docs[i].buf.is_dirty() && self.docs[i].path.is_some() { self.save(i, After::Nothing); } },
             Cmd::CloseTab => {
-                if self.terminal_focused() { self.close_terminal(self.terminal) } else { self.close(self.active) }
+                if self.assistant_focused() { self.assistants.open = false; self.focus_editor = true; }
+                else if self.terminal_focused() { self.close_terminal(self.terminal) } else { self.close(self.active) }
             }
             Cmd::ReopenTab => while let Some(p) = self.closed.pop() {
                 if p.is_file() && !self.docs.iter().any(|d| d.path.as_ref() == Some(&p)) { self.open_file(&p, false); break; }
@@ -584,6 +589,17 @@ impl App {
                 }
             }
             Cmd::NewTerminal => self.new_terminal(),
+            Cmd::ToggleAssistant => {
+                if self.assistants.open && self.assistant_focused() {
+                    self.assistants.open = false;
+                    self.focus_editor = true;
+                } else {
+                    self.show_assistant(self.assistants.active);
+                }
+            }
+            Cmd::OpenClaude => self.show_assistant(assistant::CLAUDE),
+            Cmd::OpenCodex => self.show_assistant(1),
+            Cmd::Mention => self.mention(),
             Cmd::ShowExplorer => self.show_side(Side::Explorer),
             Cmd::ShowGit => { self.show_side(Side::Git); self.refresh_git(); }
             Cmd::ShowSearch => {
@@ -629,6 +645,125 @@ impl App {
         self.side = s;
         self.side_open = true;
     }
+    fn show_assistant(&mut self, i: usize) {
+        self.assistants.active = i;
+        self.assistants.open = true;
+        self.assistants.focus = true;
+    }
+    fn assistant_focused(&self) -> bool {
+        self.assistants.open
+            && self.assistants.sessions[self.assistants.active].term.as_ref().is_some_and(|t| self.ctx.memory(|m| m.has_focus(t.widget_id())))
+    }
+
+    /// Tells the assistant which file and lines are meant.
+    fn mention(&mut self) {
+        let (Some(root), Some(d)) = (self.folder.clone(), self.docs.get(self.active)) else { return };
+        let Some(path) = d.path.clone() else { return self.toast("Save the file first, so that the assistant can read it.") };
+        let s = d.buf.primary();
+        let lines = (!s.is_empty()).then(|| {
+            let (a, (b, col)) = (d.buf.line_of(s.start()), d.buf.line_col(s.end()));
+            // A selection that ends at the start of a line does not include it.
+            (a + 1, if col == 0 && b > a { b } else { b + 1 })
+        });
+        if d.buf.is_dirty() { self.toast("The assistant reads the saved file, without your latest changes."); }
+        let i = self.assistants.active;
+        self.assistants.sessions[i].pending = Some(assistant::mention(i, &root, &path, lines));
+        self.show_assistant(i);
+    }
+
+    fn assistant_panel(&mut self, ui: &mut Ui) {
+        let t = self.theme.clone();
+        let r = ui.max_rect();
+        let head = Rect::from_min_size(r.min, vec2(r.width(), 35.0));
+        ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, t.border));
+        let mut x = head.left() + 14.0;
+        for (i, k) in assistant::KINDS.iter().enumerate() {
+            let on = i == self.assistants.active;
+            let g = ui.painter().layout_no_wrap(k.name.to_uppercase(), FontId::proportional(11.0), if on { t.text } else { t.dim });
+            let b = Rect::from_min_size(pos2(x, head.top()), vec2(g.size().x, head.height()));
+            let resp = ui.interact(b.expand2(vec2(7.0, 0.0)), ui.scope_id().with(("tab", i)), Sense::click());
+            let c = if on || resp.hovered() { t.text } else { t.dim };
+            if on { ui.painter().hline(b.x_range(), b.bottom() - 1.5, Stroke::new(1.5, t.accent)); }
+            let y = b.center().y - g.size().y / 2.0;
+            ui.painter().galley_with_override_text_color(pos2(x, y), g, c);
+            if resp.clicked() { self.show_assistant(i); }
+            x = b.right() + 18.0;
+        }
+        let (mut restart, mut mention, mut hide, mut install) = (false, false, false, false);
+        let mut bx = head.right() - 18.0;
+        for (n, ic, tip) in [(0, icon::CLOSE, "Hide Assistant"), (1, icon::RESTART, "New Conversation"), (2, icon::MENTION, "Mention File or Selection")] {
+            if bx - 12.0 < x { break; }
+            if icon_button(ui, Rect::from_center_size(pos2(bx, head.center().y), vec2(24.0, 24.0)), ic, tip, 14.0, t.dim, &t).clicked() {
+                match n { 0 => hide = true, 1 => restart = true, _ => mention = true }
+            }
+            bx -= 26.0;
+        }
+        let i = self.assistants.active;
+        let kind = &assistant::KINDS[i];
+        let body = Rect::from_min_max(pos2(r.left(), head.bottom()), r.max);
+        let Some(root) = self.folder.clone() else {
+            let mut open = false;
+            card(ui, body, &t, "Open a folder first", "The assistant works on the files of the open folder.", &[], &mut |ui| open = big(ui, &t, "Open Folder"));
+            if open { self.run(Cmd::OpenFolder); }
+            if hide { self.assistants.open = false; self.focus_editor = true; }
+            return;
+        };
+        if let Some(c) = self.assistants.current().term.as_ref().and_then(|t| t.ended()) {
+            let s = self.assistants.current();
+            s.last_words = s.term.take().map(|t| t.last_lines(12)).unwrap_or_default();
+            s.ended = Some(c);
+        }
+        if restart { let s = self.assistants.current(); s.term = None; s.ended = None; }
+        if self.assistants.current().term.is_none() && self.assistants.current().ended.is_none() {
+            let program = if i == assistant::CLAUDE { self.settings.claude_command.clone() } else { self.settings.codex_command.clone() };
+            let id = self.next_id;
+            self.next_id += 1;
+            match Terminal::new(id, Some(&root), Some(&program), &t, self.ctx.clone()) {
+                Ok(term) => { self.assistants.current().term = Some(term); self.assistants.focus = true; }
+                Err(e) => { let s = self.assistants.current(); s.ended = Some(1); s.last_words = e; }
+            }
+        }
+        let size = self.settings.terminal_font_size;
+        let focus = take_focus(ui, &mut self.assistants.focus);
+        let s = self.assistants.current();
+        if let Some(term) = &mut s.term {
+            if focus { ui.memory_mut(|m| m.request_focus(term.widget_id())); }
+            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| term.show(ui, &t, size));
+            if let Some(p) = s.pending.take() {
+                if !term.insert(&p) { s.pending = Some(p); ui.ctx().request_repaint_after(Duration::from_millis(200)); }
+            }
+        } else if let Some(code) = s.ended {
+            s.pending = None;
+            let (title, text) = if assistant::missing(code) {
+                (format!("{} is not installed", kind.name), format!("Corten uses {}'s own command line program. You need an account with {} to use it. This is the official install command:", kind.maker, kind.maker))
+            } else {
+                (format!("{} has stopped", kind.name), "Start a new conversation to continue.".to_string())
+            };
+            let words = s.last_words.clone();
+            let lines: &[&str] = if assistant::missing(code) { &[kind.install] } else if code != 0 && !words.is_empty() { &[&words] } else { &[] };
+            card(ui, body, &t, &title, &text, lines, &mut |ui| {
+                if assistant::missing(code) {
+                    install = big(ui, &t, "Install in Terminal");
+                    ui.add_space(6.0);
+                    restart = ui.add_sized(vec2(ui.available_width(), 27.0), egui::Button::new("Try Again")).clicked();
+                    ui.add_space(6.0);
+                    ui.hyperlink_to("Read the instructions", kind.docs);
+                } else {
+                    restart = big(ui, &t, "New Conversation");
+                }
+            });
+            if restart { self.assistants.current().ended = None; self.ctx.request_repaint(); }
+        }
+        if install {
+            // Typed but not run: the user reads it and presses Enter.
+            self.new_terminal();
+            if let Some(term) = self.terminals.last_mut() { term.type_first = Some(kind.install.into()); }
+            self.toast("Check the command in the terminal, then press Enter. When it is done, choose Try Again.");
+        }
+        if mention { self.mention(); }
+        if hide { self.assistants.open = false; self.focus_editor = true; }
+    }
+
     fn terminal_focused(&self) -> bool {
         self.terminals.get(self.terminal).is_some_and(|t| self.ctx.memory(|m| m.has_focus(t.widget_id())))
     }
@@ -647,6 +782,7 @@ impl App {
             ("View", &[Some(Cmd::Palette), None, Some(Cmd::ShowExplorer), Some(Cmd::ShowSearch), Some(Cmd::ShowGit), None, Some(Cmd::ToggleSidebar), Some(Cmd::TogglePanel), Some(Cmd::ToggleMinimap), Some(Cmd::ToggleTheme), None, Some(Cmd::FontBigger), Some(Cmd::FontSmaller)]),
             ("Go", &[Some(Cmd::QuickOpen), Some(Cmd::GotoLine), Some(Cmd::JumpBracket), None, Some(Cmd::NextTab), Some(Cmd::PrevTab)]),
             ("Terminal", &[Some(Cmd::NewTerminal), Some(Cmd::ToggleTerminal)]),
+            ("Assistant", &[Some(Cmd::ToggleAssistant), None, Some(Cmd::OpenClaude), Some(Cmd::OpenCodex), None, Some(Cmd::Mention)]),
             ("Help", &[Some(Cmd::About)]),
         ];
         let mut chosen = None;
@@ -671,9 +807,9 @@ impl App {
         });
         // Project name in the middle opens the file picker.
         let w = (r.width() * 0.32).clamp(180.0, 520.0);
-        let menus_end = left.left() + 372.0;
+        let menus_end = left.left() + 446.0;
         let c = Rect::from_center_size(pos2(r.center().x.max(menus_end + w / 2.0), r.center().y), vec2(w, 23.0));
-        if c.right() < r.right() - 80.0 {
+        if c.right() < r.right() - 108.0 {
             let resp = ui.interact(c, ui.scope_id().with("center"), Sense::click()).on_hover_text(format!("Go to File ({})", commands::keys_text(Cmd::QuickOpen)));
             ui.painter().rect(c, 6.0, if resp.hovered() { t.hover } else { t.input.gamma_multiply(0.6) }, Stroke::new(1.0, t.input_border), egui::StrokeKind::Inside);
             let name = self.folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| NAME.into());
@@ -684,9 +820,11 @@ impl App {
             if resp.clicked() { chosen = Some(Cmd::QuickOpen); }
         }
         let mut x = r.right() - 20.0;
-        for (i, tip, cmd, on) in [(icon::PANEL_BOTTOM, "Toggle Panel", Cmd::TogglePanel, self.panel_open), (icon::PANEL_LEFT, "Toggle Side Bar", Cmd::ToggleSidebar, self.side_open)] {
+        for (i, tip, cmd, on) in [(icon::SPARKLES, "Toggle Assistant Panel", Cmd::ToggleAssistant, self.assistants.open), (icon::PANEL_BOTTOM, "Toggle Panel", Cmd::TogglePanel, self.panel_open), (icon::PANEL_LEFT, "Toggle Side Bar", Cmd::ToggleSidebar, self.side_open)] {
             let b = Rect::from_center_size(pos2(x, r.center().y), vec2(26.0, 24.0));
-            if icon_button(ui, b, i, tip, 15.0, if on { t.text } else { t.faint }, &t).clicked() { chosen = Some(cmd); }
+            if icon_button(ui, b, i, tip, 15.0, if on { t.text } else { t.faint }, &t).clicked() {
+                if cmd == Cmd::ToggleAssistant && on { self.assistants.open = false; self.focus_editor = true; } else { chosen = Some(cmd); }
+            }
             x -= 28.0;
         }
         if let Some(c) = chosen { self.run(c); }
@@ -909,7 +1047,7 @@ impl App {
             }
         }
         if let Some(term) = self.terminals.get_mut(self.terminal) {
-            if std::mem::take(&mut self.focus_terminal) { ui.memory_mut(|m| m.request_focus(term.widget_id())); }
+            if take_focus(ui, &mut self.focus_terminal) { ui.memory_mut(|m| m.request_focus(term.widget_id())); }
             let size = self.settings.terminal_font_size;
             ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| term.show(ui, &t, size));
         }
@@ -996,7 +1134,7 @@ impl App {
                 if ui.button("Paste").clicked() { clip = Some(egui::ViewportCommand::RequestPaste); }
                 ui.separator();
                 let _ = b;
-                for c in [Cmd::AllOccurrences, Cmd::Comment, Cmd::Palette] { if menu_item(ui, &self.theme, c) { chosen = Some(c); } }
+                for c in [Cmd::Mention, Cmd::AllOccurrences, Cmd::Comment, Cmd::Palette] { if menu_item(ui, &self.theme, c) { chosen = Some(c); } }
             });
             if let Some(c) = clip { resp.request_focus(); self.ctx.send_viewport_cmd(c); }
             if let Some(c) = chosen { self.run(c); }
@@ -1066,7 +1204,7 @@ impl eframe::App for App {
 
         if self.modal.is_none() {
             let editor = ctx.memory(|m| m.has_focus(editor::editor_id())) && self.palette.is_none();
-            for c in commands::take_pressed(&ctx, editor, self.terminal_focused()) { self.run(c); }
+            for c in commands::take_pressed(&ctx, editor, self.terminal_focused() || self.assistant_focused()) { self.run(c); }
         }
         // A finished shell closes its terminal.
         if let Some(i) = self.terminals.iter().position(|t| t.exited.load(std::sync::atomic::Ordering::Relaxed)) { self.close_terminal(i); }
@@ -1099,6 +1237,12 @@ impl eframe::App for App {
                 ui.take_available_space();
             });
         }
+        if self.assistants.open {
+            Panel::right("assistant").default_size(430.0).size_range(260.0..=1000.0).resizable(true).frame(bar).show(ui, |ui| {
+                self.assistant_panel(ui);
+                ui.take_available_space();
+            });
+        }
         if self.panel_open && !self.terminals.is_empty() {
             Panel::bottom("panel").default_size(230.0).size_range(90.0..=900.0).resizable(true).frame(bar).show(ui, |ui| { self.panel(ui); ui.take_available_space(); });
         }
@@ -1121,6 +1265,38 @@ impl eframe::App for App {
         // After "Don't Save" there is nothing to keep.
         if self.may_quit { crate::backup::write(vec![], true) } else { self.back_up(true) }
     }
+}
+
+/// Takes a request for the keyboard. While a click is being handled it waits for
+/// the next frame, because a click elsewhere takes the keyboard away again.
+fn take_focus(ui: &Ui, wanted: &mut bool) -> bool {
+    if *wanted && ui.input(|i| i.pointer.any_released() || i.pointer.any_pressed()) {
+        ui.ctx().request_repaint();
+        return false;
+    }
+    std::mem::take(wanted)
+}
+
+/// A message with something to do about it, in place of a panel's contents.
+fn card(ui: &mut Ui, area: Rect, t: &Theme, title: &str, text: &str, code: &[&str], actions: &mut dyn FnMut(&mut Ui)) {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area.shrink2(vec2(20.0, 22.0))), |ui| {
+        ui.add(egui::Label::new(RichText::new(title).font(theme::bold(14.5)).color(t.text)).wrap());
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new(text).color(t.dim)).wrap());
+        for c in code {
+            ui.add_space(8.0);
+            Frame::NONE.fill(t.editor).stroke(Stroke::new(1.0, t.border)).corner_radius(4.0).inner_margin(Margin::same(9)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(RichText::new(*c).monospace().size(12.0).color(t.text)).wrap().selectable(true));
+            });
+        }
+        ui.add_space(12.0);
+        actions(ui);
+    });
+}
+fn big(ui: &mut Ui, t: &Theme, text: &str) -> bool {
+    let b = egui::Button::new(RichText::new(text).color(t.on_accent)).fill(t.accent).stroke(Stroke::NONE).corner_radius(3.0);
+    ui.add_sized(vec2(ui.available_width(), 27.0), b).clicked()
 }
 
 // ---- shared widgets ----------------------------------------------------------------------

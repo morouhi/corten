@@ -5,7 +5,7 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, Event, FontId, Id, Key, Re
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 
 const MAC: bool = cfg!(target_os = "macos");
@@ -16,6 +16,8 @@ type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
 /// Answers the questions programs ask the terminal and keeps its title.
 struct Replies {
     writer: Writer,
+    /// Text and background colour, for programs that ask.
+    colors: [Color32; 2],
     title: String,
 }
 
@@ -30,6 +32,11 @@ impl Replies {
 impl vt100::Callbacks for Replies {
     fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
         self.title = String::from_utf8_lossy(title).into_owned();
+    }
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        let i = match params { [b"10", b"?"] => 0, [b"11", b"?"] => 1, _ => return };
+        let c = self.colors[i];
+        self.send(&format!("\x1b]{};rgb:{:02x}{:02x}/{:02x}{:02x}/{:02x}{:02x}\x1b\\", 10 + i, c.r(), c.r(), c.g(), c.g(), c.b(), c.b()));
     }
     fn unhandled_csi(&mut self, s: &mut vt100::Screen, i1: Option<u8>, _: Option<u8>, params: &[&[u16]], c: char) {
         let p = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
@@ -53,7 +60,12 @@ pub struct Terminal {
     writer: Writer,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pub exited: Arc<AtomicBool>,
+    code: Arc<AtomicI32>,
+    /// Runs one program instead of a shell; Shift+Enter then starts a new line.
+    program: bool,
     size: (u16, u16),
+    /// Typed for the user once the shell shows its prompt.
+    pub type_first: Option<String>,
     /// Selected cells as (line counted from the top of the history, column).
     selection: Option<((i64, u16), (i64, u16))>,
     wheel: f32,
@@ -68,7 +80,8 @@ fn shell() -> String {
 }
 
 impl Terminal {
-    pub fn new(id: u64, dir: Option<&Path>, ctx: egui::Context) -> Result<Self, String> {
+    /// Opens a shell, or runs `program` through it so that it finds the user's PATH.
+    pub fn new(id: u64, dir: Option<&Path>, program: Option<&str>, t: &Theme, ctx: egui::Context) -> Result<Self, String> {
         let size = (24u16, 80u16);
         let pair = native_pty_system()
             .openpty(PtySize { rows: size.0, cols: size.1, pixel_width: 0, pixel_height: 0 })
@@ -76,6 +89,15 @@ impl Terminal {
         let sh = shell();
         let mut cmd = CommandBuilder::new(&sh);
         if !cfg!(windows) { cmd.arg("-l"); }
+        if let Some(p) = program {
+            if cfg!(windows) { cmd.args(["/D", "/C"]); } else { cmd.args(["-i", "-c"]); }
+            cmd.arg(p);
+            // Apps opened from the Finder get a short PATH, so add the usual places.
+            if let (false, Some(home)) = (cfg!(windows), dirs::home_dir()) {
+                let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin:/usr/sbin:/sbin".into());
+                cmd.env("PATH", format!("{path}:{}:/opt/homebrew/bin:/usr/local/bin", home.join(".local/bin").display()));
+            }
+        }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "corten");
@@ -86,10 +108,11 @@ impl Terminal {
         let killer = child.clone_killer();
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer: Writer = Arc::new(Mutex::new(pair.master.take_writer().map_err(|e| e.to_string())?));
-        let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(size.0, size.1, SCROLLBACK, Replies { writer: writer.clone(), title: String::new() })));
+        let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(size.0, size.1, SCROLLBACK, Replies { writer: writer.clone(), colors: [t.text, t.side], title: String::new() })));
         let exited = Arc::new(AtomicBool::new(false));
+        let code = Arc::new(AtomicI32::new(0));
         {
-            let (parser, exited) = (parser.clone(), exited.clone());
+            let (parser, exited, code) = (parser.clone(), exited.clone(), code.clone());
             std::thread::spawn(move || {
                 let mut buf = [0u8; 16 * 1024];
                 while let Ok(n) = reader.read(&mut buf) {
@@ -100,17 +123,36 @@ impl Terminal {
                     drop(p);
                     ctx.request_repaint();
                 }
-                let _ = child.wait();
+                if let Ok(s) = child.wait() { code.store(s.exit_code() as i32, Ordering::Relaxed); }
                 exited.store(true, Ordering::Relaxed);
                 ctx.request_repaint();
             });
         }
         let name = Path::new(&sh).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(sh);
-        Ok(Self { id, name, parser, master: pair.master, writer, killer, exited, size, selection: None, wheel: 0.0 })
+        Ok(Self { id, name, parser, master: pair.master, writer, killer, exited, code, program: program.is_some(), size, type_first: None, selection: None, wheel: 0.0 })
     }
 
     pub fn widget_id(&self) -> Id {
         Id::unique(("terminal", self.id))
+    }
+
+    /// The exit code, once the program has stopped.
+    pub fn ended(&self) -> Option<i32> {
+        self.exited.load(Ordering::Relaxed).then(|| self.code.load(Ordering::Relaxed))
+    }
+
+    /// The last lines on the screen.
+    pub fn last_lines(&self, n: usize) -> String {
+        let text = self.parser.lock().unwrap_or_else(|e| e.into_inner()).screen().contents();
+        let lines: Vec<&str> = text.trim().lines().map(str::trim_end).collect();
+        lines[lines.len().saturating_sub(n)..].join("\n")
+    }
+
+    /// Inserts text as if pasted. Returns false while the program is not ready for it.
+    pub fn insert(&self, text: &str) -> bool {
+        let ready = self.parser.lock().unwrap_or_else(|e| e.into_inner()).screen().bracketed_paste();
+        if ready { self.send(format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', "")).as_bytes()); }
+        ready
     }
 
     fn send(&self, bytes: &[u8]) {
@@ -135,6 +177,9 @@ impl Terminal {
             self.size = (rows, cols);
             p.screen_mut().set_size(rows, cols);
             let _ = self.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
+        }
+        if self.type_first.is_some() && p.screen().cursor_position().1 > 0 {
+            if let Some(s) = self.type_first.take() { self.send(s.as_bytes()); }
         }
         if resp.clicked() || resp.drag_started() { resp.request_focus(); }
         if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::Text); }
@@ -198,6 +243,7 @@ impl Terminal {
                         }
                     }
                     Event::Cut if !MAC => out.push(24),
+                    Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if self.program && modifiers.shift => out.extend(b"\x1b\r"),
                     Event::Key { key, pressed: true, modifiers, .. } => out.extend(key_bytes(key, modifiers, app)),
                     _ => {}
                 }
@@ -411,12 +457,28 @@ mod tests {
     #[test]
     fn runs_a_shell() {
         std::env::set_var("SHELL", "/bin/sh");
-        let t = Terminal::new(1, None, egui::Context::default()).unwrap();
+        let t = Terminal::new(1, None, None, &Theme::named("dark"), egui::Context::default()).unwrap();
         t.send(b"echo $((40+2))x\r");
         for _ in 0..100 {
             std::thread::sleep(std::time::Duration::from_millis(50));
             if t.parser.lock().unwrap().screen().contents().contains("42x") { return; }
         }
         panic!("no output: {}", t.parser.lock().unwrap().screen().contents());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runs_a_program_and_reports_its_exit_code() {
+        std::env::set_var("SHELL", "/bin/sh");
+        let run = |p: &str| {
+            let t = Terminal::new(2, None, Some(p), &Theme::named("dark"), egui::Context::default()).unwrap();
+            for _ in 0..200 {
+                if let Some(c) = t.ended() { return c; }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            panic!("{p} did not stop");
+        };
+        assert_eq!(run("exit 3"), 3);
+        assert!(crate::assistant::missing(run("no-such-program-here")));
     }
 }

@@ -17,6 +17,9 @@ pub struct Settings {
     pub auto_save: bool,
     pub trim_trailing_whitespace: bool,
     pub final_newline: bool,
+    /// Programs started in the assistant panel.
+    pub claude_command: String,
+    pub codex_command: String,
 }
 
 impl Default for Settings {
@@ -30,6 +33,8 @@ impl Default for Settings {
             auto_save: false,
             trim_trailing_whitespace: false,
             final_newline: false,
+            claude_command: "claude".into(),
+            codex_command: "codex".into(),
         }
     }
 }

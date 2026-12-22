@@ -4,7 +4,7 @@ A fast, open source code editor written in Rust. It has the layout and shortcuts
 
 ![Corten with a Rust project open](docs/screenshot.png)
 
-> **Status:** early version (0.1). It is good enough to edit real files, but it has no code completion or extensions yet. See the [roadmap](#roadmap).
+> **Status:** early version (0.2). It is good enough to edit real files, but it has no code completion or extensions yet. See the [roadmap](#roadmap).
 
 ## Features
 
@@ -16,6 +16,7 @@ A fast, open source code editor written in Rust. It has the layout and shortcuts
 - **Terminal:** a real shell with colours, history and several sessions
 - **Git:** changed files in the tree, change marks beside the line numbers, stage, unstage and commit
 - **Highlighting** for about 200 languages and file formats
+- **AI assistants:** Claude Code and Codex in a panel beside your code
 - **Minimap**, indent guides, bracket matching, dark and light themes
 
 ## Download
@@ -43,6 +44,16 @@ corten path/to/project
 
 On Debian or Ubuntu, first run `sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev`.
 
+## AI assistants
+
+The panel on the right (⌥⌘I, or the sparkles button) runs **Claude Code** or **Codex** in your open folder. Corten starts the official command line programs, so you need to install them and sign in with your own account. If one is missing, the panel shows its install command.
+
+Select some code and press ⌥K to mention those lines to the assistant. When it edits a file you have open, Corten shows the new version within a few seconds, unless you have unsaved changes in it.
+
+These assistants can read and change your files and run commands, and they send code to their makers. Read what they ask before you approve it. Corten itself sends nothing.
+
+Corten is not made by or affiliated with Anthropic or OpenAI.
+
 ## Shortcuts
 
 On Windows and Linux, use Ctrl where the table says ⌘, except where a second shortcut is given.
@@ -56,6 +67,8 @@ On Windows and Linux, use Ctrl where the table says ⌘, except where a second s
 | Find / replace | ⌘F / ⌥⌘F (Ctrl+H) |
 | Toggle terminal | ⌃` |
 | Toggle side bar | ⌘B |
+| Toggle AI assistants | ⌥⌘I |
+| Mention selection to the assistant | ⌥K |
 | Add next occurrence | ⌘D |
 | Select all occurrences | ⇧⌘L |
 | Add cursor above / below | ⌥⌘↑ / ⌥⌘↓, or Alt+click |
@@ -79,6 +92,7 @@ Press ⌘, to open `settings.json`. Changes apply when you save it.
 | `auto_save` | `false` | saves when you switch tab or app |
 | `trim_trailing_whitespace` | `false` | on save |
 | `final_newline` | `false` | on save |
+| `claude_command`, `codex_command` | `"claude"`, `"codex"` | programs started in the assistant panel |
 
 ## Roadmap
 
@@ -98,6 +112,7 @@ Press ⌘, to open `settings.json`. Changes apply when you save it.
 | `app.rs` | window, tabs, commands |
 | `panels.rs` | explorer, search and git side bars |
 | `overlays.rs` | palette, find box, dialogs |
+| `assistant.rs` | the AI assistants and how to start them |
 | `terminal.rs`, `git.rs`, `search.rs`, `backup.rs` | what the names say |
 | `commands.rs`, `theme.rs`, `lang.rs`, `settings.rs` | shortcuts, colours, file types, settings |
 

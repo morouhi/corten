@@ -8,6 +8,7 @@ pub enum Cmd {
     NewFile, OpenFile, OpenFolder, CloseFolder, Save, SaveAs, SaveAll, CloseTab, ReopenTab, Quit,
     // Look and panels
     Palette, QuickOpen, GotoLine, ToggleSidebar, TogglePanel, ToggleTerminal, NewTerminal,
+    ToggleAssistant, OpenClaude, OpenCodex, Mention,
     ShowExplorer, ShowSearch, ShowGit, ToggleTheme, ToggleMinimap, Settings, NextTab, PrevTab, About, FontBigger, FontSmaller,
     // Text
     Undo, Redo, Find, Replace, FindNext, FindPrev, SelectAll, SelectLine, NextOccurrence, AllOccurrences,
@@ -66,6 +67,10 @@ pub static COMMANDS: &[Entry] = &[
     e(Cmd::TogglePanel, "View: Toggle Panel", &[(C, Key::J)], App),
     e(Cmd::ToggleTerminal, "Terminal: Toggle Terminal", &[(CTRL, Key::Backtick)], App),
     e(Cmd::NewTerminal, "Terminal: New Terminal", &[(CTRL_S, Key::Backtick)], App),
+    e(Cmd::ToggleAssistant, "Assistant: Toggle Assistant Panel", &[(CA, Key::I)], App),
+    e(Cmd::OpenClaude, "Assistant: Open Claude Code", &[], App),
+    e(Cmd::OpenCodex, "Assistant: Open Codex", &[], App),
+    e(Cmd::Mention, "Assistant: Mention File or Selection", &[(A, Key::K)], Editor),
     e(Cmd::ShowExplorer, "View: Show Explorer", &[(CS, Key::E)], App),
     e(Cmd::ShowSearch, "View: Search in Files", &[(CS, Key::F)], App),
     e(Cmd::ShowGit, "View: Show Source Control", &[(CTRL_S, Key::G)], App),
@@ -139,17 +144,21 @@ fn lookup(key: Key, physical: Option<Key>, m: Modifiers, editor: bool) -> Option
 /// Takes the key presses that belong to commands out of this frame's input.
 pub fn take_pressed(ctx: &egui::Context, editor: bool, terminal: bool) -> Vec<Cmd> {
     let mut out = vec![];
+    let mut typed = false;
     ctx.input_mut(|i| {
         i.events.retain(|ev| {
             let egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } = ev else { return true };
             let Some(cmd) = lookup(*key, *physical_key, *modifiers, editor) else { return true };
             // Outside macOS a terminal needs plain Ctrl shortcuts for itself.
-            if terminal && !MAC && !modifiers.shift && !matches!(cmd, Cmd::ToggleTerminal | Cmd::NextTab | Cmd::Palette) {
+            if terminal && !MAC && !modifiers.shift && !matches!(cmd, Cmd::ToggleTerminal | Cmd::ToggleAssistant | Cmd::NextTab | Cmd::Palette) {
                 return true;
             }
+            typed |= modifiers.alt && !modifiers.command;
             out.push(cmd);
             false
         });
+        // On a Mac, Option and a letter also type a symbol. The command replaces it.
+        if typed { i.events.retain(|e| !matches!(e, egui::Event::Text(_))); }
     });
     out
 }

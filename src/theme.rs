@@ -314,5 +314,8 @@ pub mod icon {
     pub const CHECK: &str = "\u{e06c}";
     pub const WARN: &str = "\u{e193}";
     pub const ERROR: &str = "\u{e084}";
+    pub const SPARKLES: &str = "\u{e412}";
+    pub const MENTION: &str = "\u{e04e}";
+    pub const RESTART: &str = "\u{e149}";
     pub const COMMAND: &str = "\u{e09a}";
 }
