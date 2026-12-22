@@ -1,0 +1,102 @@
+# Corten
+
+A fast, open source code editor written in Rust. It has the layout and shortcuts you know from VS Code, in one native program with no browser engine inside.
+
+![Corten with a Rust project open](docs/screenshot.png)
+
+> **Status:** early version (0.1). It is good enough to edit real files, but it has no code completion or extensions yet. See the [roadmap](#roadmap).
+
+## Features
+
+- **Files:** folder tree with rename, delete to the trash, tabs, preview tabs, and your last session restored at start
+- **Nothing lost:** unsaved text comes back after a crash, and Corten asks before it overwrites a file another program has changed
+- **Editing:** multiple cursors, automatic indentation and brackets, move and copy lines, comment toggle, undo that knows when you are back at the saved text
+- **Find and replace** in a file, and **search across the folder**, with regular expressions. Search skips what `.gitignore` lists
+- **Command palette** and fuzzy file picker
+- **Terminal:** a real shell with colours, history and several sessions
+- **Git:** changed files in the tree, change marks beside the line numbers, stage, unstage and commit
+- **Highlighting** for about 200 languages and file formats
+- **Minimap**, indent guides, bracket matching, dark and light themes
+
+## Install
+
+You need [Rust](https://rustup.rs) 1.95 or newer (`rustup update stable`).
+
+```sh
+git clone https://github.com/morouhi/corten
+cd corten
+cargo install --path .
+corten path/to/project
+```
+
+On Debian or Ubuntu, first run `sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev`.
+
+## Shortcuts
+
+On Windows and Linux, use Ctrl where the table says ⌘, except where a second shortcut is given.
+
+| Action | Keys |
+| --- | --- |
+| Command palette | ⇧⌘P or F1 |
+| Go to file | ⌘P |
+| Go to line | ⌃G |
+| Search in files | ⇧⌘F |
+| Find / replace | ⌘F / ⌥⌘F (Ctrl+H) |
+| Toggle terminal | ⌃` |
+| Toggle side bar | ⌘B |
+| Add next occurrence | ⌘D |
+| Select all occurrences | ⇧⌘L |
+| Add cursor above / below | ⌥⌘↑ / ⌥⌘↓, or Alt+click |
+| Move / copy line | ⌥↑ ⌥↓ / ⇧⌥↑ ⇧⌥↓ |
+| Toggle comment | ⌘/ |
+| Delete line | ⇧⌘K |
+
+All commands and their keys are in the command palette.
+
+## Settings
+
+Press ⌘, to open `settings.json`. Changes apply when you save it.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `theme` | `"dark"` | `"dark"` or `"light"` |
+| `font_size` | `13.0` | |
+| `terminal_font_size` | `12.5` | |
+| `tab_size` | `4` | used when a file does not show its own |
+| `minimap` | `true` | |
+| `auto_save` | `false` | saves when you switch tab or app |
+| `trim_trailing_whitespace` | `false` | on save |
+| `final_newline` | `false` | on save |
+
+## Roadmap
+
+1. Language servers: completion, errors, go to definition
+2. Split editors and a diff view
+3. Replace across files, word wrap, code folding
+4. Custom shortcuts and themes
+5. Extensions
+
+## How it is built
+
+| File | Contents |
+| --- | --- |
+| `buffer.rs` | text, cursors, editing, undo; no UI code |
+| `highlight.rs` | syntax colours, updated as you type |
+| `editor.rs` | the text editor widget |
+| `app.rs` | window, tabs, commands |
+| `panels.rs` | explorer, search and git side bars |
+| `overlays.rs` | palette, find box, dialogs |
+| `terminal.rs`, `git.rs`, `search.rs`, `backup.rs` | what the names say |
+| `commands.rs`, `theme.rs`, `lang.rs`, `settings.rs` | shortcuts, colours, file types, settings |
+
+It stands on [egui](https://github.com/emilk/egui), [ropey](https://github.com/cessen/ropey), [syntect](https://github.com/trishume/syntect), [two-face](https://github.com/CosmicHorrorDev/two-face), [vt100](https://github.com/doy/vt100-rust) and [portable-pty](https://github.com/wezterm/wezterm).
+
+## Contributing
+
+Issues and pull requests are welcome. Please run `cargo test` and `cargo clippy` before you open one.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The bundled fonts have their own licenses in `assets/`: Inter and JetBrains Mono (SIL Open Font License) and Lucide (ISC).
+
+Corten is an independent project. It is not affiliated with Microsoft or Visual Studio Code.
